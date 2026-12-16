@@ -1,3 +1,4 @@
+import { photoUrl } from './imageSizes.ts';
 import { heartbeatScript } from './heartbeat.ts';
 import { cleanTitle } from './articleTitle.ts';
 import { injectSectionRecommendations, selectSectionCandidates } from './sectionRecommendations.ts';
@@ -71,18 +72,6 @@ function siteCanonical(env: Env, url: URL): string {
   const fromEnv = (env as Env & { CANONICAL_URL?: string }).CANONICAL_URL;
   if (fromEnv) return fromEnv.replace(/\/$/, '');
   return `${url.protocol}//${url.host}`;
-}
-
-/**
- * Versão do CSS — computada UMA vez no primeiro request.
- * Garante que o browser cacheie o CSS entre requests, mas
- * invalide automaticamente após cada deploy (novo cold-start).
- * Nota: Date.now() no module-level retorna 0 em Workers (clock inativo).
- */
-let _cssVersion = '';
-function cssVersion(): string {
-  if (!_cssVersion) _cssVersion = String(Date.now());
-  return _cssVersion;
 }
 
 // ====== Helpers ======
@@ -191,6 +180,7 @@ interface LayoutOptions {
   updatedDate?: number;
   author?: string;
   image?: string;
+  mobileHero?: string;
   tags?: string[];
   category?: string;
   jsonLd?: object;
@@ -207,7 +197,9 @@ function safePathname(u: string): string {
   try { return new URL(u).pathname; } catch { return ''; }
 }
 
-function layout(opts: LayoutOptions, body: string): string {
+function layout(env: Env, opts: LayoutOptions, body: string): string {
+  // Mesmo CSS em todos os isolates do deploy. Sem metadata, não fixar a versão.
+  const cssVersion = encodeURIComponent(env.CF_VERSION_METADATA?.id || String(Date.now()));
   const {
     title, description, url, siteTitle,
     type = 'website', pubDate, updatedDate, author,
@@ -219,6 +211,7 @@ function layout(opts: LayoutOptions, body: string): string {
 
   const isAdmin = bodyClass.includes('admin');
   const ld = jsonLd ? `<script type="application/ld+json">${scriptJson(jsonLd)}</script>` : '';
+  const mobileHero = opts.mobileHero;
   const twitterCard = image ? 'summary_large_image' : 'summary';
 
   return `<!doctype html>
@@ -234,8 +227,8 @@ function layout(opts: LayoutOptions, body: string): string {
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="preload" href="/styles.css?v=${cssVersion()}" as="style">
-<link rel="stylesheet" href="/styles.css?v=${cssVersion()}">
+<link rel="preload" href="/styles.css?v=${cssVersion}" as="style">
+<link rel="stylesheet" href="/styles.css?v=${cssVersion}">
 ${!isAdmin ? `<link rel="preconnect" href="https://pagead2.googlesyndication.com" crossorigin>
 <link rel="dns-prefetch" href="https://pagead2.googlesyndication.com">
 <link rel="dns-prefetch" href="https://googleads.g.doubleclick.net">
@@ -245,7 +238,8 @@ ${!isAdmin ? `<link rel="preconnect" href="https://pagead2.googlesyndication.com
 ${isAdmin ? `<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap">` : ''}
-${image ? `<link rel="preload" as="image" href="${escapeHtml(image)}" ${type === 'article' ? 'fetchpriority="high"' : ''}>` : ''}
+${mobileHero ? `<link rel="preload" as="image" href="${escapeHtml(mobileHero)}" media="(max-width: 480px)" fetchpriority="high">` : ''}
+${image ? `<link rel="preload" as="image" href="${escapeHtml(image)}" ${mobileHero ? 'media="not all and (max-width: 480px)" ' : ''}${type === 'article' ? 'fetchpriority="high"' : ''}>` : ''}
 ${!isAdmin ? `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml">` : ''}
 <meta property="og:type" content="${type}">
 <meta property="og:locale" content="pt_BR">
@@ -269,7 +263,7 @@ ${isAdmin || bodyClass.includes('is-404') ? '<meta name="robots" content="noinde
 ${ld}
 ${headInject}
 ${/* PROTEÇÃO ANALYTICS — NÃO REMOVER. O GA só é injetado quando `gaId` chega
-     preenchido. Quem preenche é a ROTA: ela carrega loadGaId(env) (src/index.ts)
+     preenchido. Quem preenche é a ROTA: ela usa loadPublicSettings(env) e loadGaId (src/index.ts)
      e passa o gaId para renderHome/renderPost → layout(). Se o GA "parar de
      receber dados", quase sempre a causa é uma rota pública que esqueceu de
      passar o gaId (não é aqui). Mantenha `!isAdmin` para nunca medir o /admin. */''}
@@ -279,7 +273,7 @@ ${gaId && !isAdmin ? `<script async src="https://www.googletagmanager.com/gtag/j
 <body class="${finalBodyClass}">
 <header class="site-header">
   <div class="container">
-    <a href="${isAdmin ? '/admin' : '/'}" class="site-logo">${isAdmin ? `${escapeHtml(siteTitle)} <span class="site-logo__suffix">admin</span>` : `<img src="/img/logo-v2.png?v=2" alt="${escapeHtml(siteTitle)}" class="site-logo__img" width="500" height="197">`}</a>
+    <a href="${isAdmin ? '/admin' : '/'}" class="site-logo">${isAdmin ? `${escapeHtml(siteTitle)} <span class="site-logo__suffix">admin</span>` : `<picture><source type="image/webp" srcset="/logo-e0053b4a.webp"><img src="/img/logo-v2.png?v=2" alt="${escapeHtml(siteTitle)}" class="site-logo__img" width="500" height="197" decoding="async"></picture>`}</a>
     ${isAdmin ? '<nav><a href="/" target="_blank" rel="noopener">Ver site →</a></nav>' : ''}
   </div>
 </header>
@@ -445,10 +439,13 @@ export function renderHome(
   const items: string[] = [];
   posts.forEach((p, i) => {
     const eager = i < 3;
+    const photo = p.hero_image || '';
+    const small = photoUrl(photo, 'card');
+    const mobile = small !== photo ? `<source media="(max-width: 620px)" srcset="${escapeHtml(small)}">` : '';
     const cat = 'category' in p && p.category && p.category !== 'Sem categoria' ? p.category : '';
     const displayTitle = cleanTitle(p.title, cat || null);
     items.push(`<article class="post-card">
-        ${p.hero_image ? `<a href="/${escapeHtml(p.slug)}" class="post-card__image" aria-hidden="true" tabindex="-1"><img src="${escapeHtml(p.hero_image)}" alt="" loading="${eager ? 'eager' : 'lazy'}" ${eager ? 'fetchpriority="high"' : ''} decoding="async"><span class="post-card__image-shade"></span></a>` : ''}
+        ${p.hero_image ? `<a href="/${escapeHtml(p.slug)}" class="post-card__image" aria-hidden="true" tabindex="-1"><picture>${mobile}<img src="${escapeHtml(photoUrl(photo, 'medium'))}" alt="" loading="${eager ? 'eager' : 'lazy'}" ${i === 0 ? 'fetchpriority="high"' : ''} decoding="async"></picture><span class="post-card__image-shade"></span></a>` : ''}
         <div class="post-card__body">
           ${cat ? `<span class="post-card__cat">${escapeHtml(cat)}</span>` : ''}
           <h2 class="post-card__title"><a href="/${escapeHtml(p.slug)}">${escapeHtml(displayTitle)}</a></h2>
@@ -475,7 +472,7 @@ export function renderHome(
     : '';
   const adsHead = adsHeadFor(ads);
 
-  return layout(
+  return layout(env,
     {
       title: env.SITE_TITLE,
       description: env.SITE_DESCRIPTION,
@@ -629,10 +626,10 @@ function injectContentBlocks(
  * inteligente que respeita a estrutura do conteúdo.
  *
  * Regras UX (ui-ux-pro-max: content-priority, whitespace-balance):
- * - Mínimo 3 parágrafos entre blocos de anúncio
+ * - Intervalo mínimo de 2 parágrafos para os anúncios recorrentes
  * - Nunca injetar adjacente a H2 (onde trending boxes vivem)
  * - Alternar Shopee → Ad → Shopee → Ad sem repetições
- * - Máximo 6 blocos por artigo para não sobrecarregar
+ * - Máximo de 8 anúncios recorrentes no texto. Slots extras são tratados à parte.
  */
 /** Shopee injection config — replaces old ShopeeWidgetWithProducts */
 interface ShopeeInjectionConfig {
@@ -1013,6 +1010,9 @@ export function renderPost(
   const heroSrc = (post.hero_image && post.hero_image.trim())
     ? post.hero_image.trim()
     : (contentImageSrcs[0] ?? '');
+  // A pré-carga e o picture devem selecionar a mesma URL. OG e JSON-LD ficam em resolução cheia.
+  const medium = photoUrl(heroSrc, 'medium');
+  const mobileHero = medium !== heroSrc ? medium : undefined;
   // Candidatos para o cliente promover ao hero caso ele quebre (404).
   const heroFallbacks = contentImageSrcs.filter((s) => s !== heroSrc).slice(0, 6);
 
@@ -1076,7 +1076,7 @@ export function renderPost(
       </div>
     </div>
   </header>
-  ${heroSrc ? `<div class="post__hero-wrap"><img src="${escapeHtml(heroSrc)}" alt="" class="post__hero" loading="eager" fetchpriority="high" decoding="async"${heroFallbacks.length ? ` data-fallbacks="${escapeHtml(heroFallbacks.join('|'))}"` : ''}></div>` : ''}
+  ${heroSrc ? `<div class="post__hero-wrap"><picture>${mobileHero ? `<source media="(max-width: 480px)" srcset="${escapeHtml(mobileHero)}">` : ''}<img src="${escapeHtml(heroSrc)}" alt="" class="post__hero" loading="eager" fetchpriority="high" decoding="async"${heroFallbacks.length ? ` data-fallbacks="${escapeHtml(heroFallbacks.join('|'))}"` : ''}></picture></div>` : ''}
   ${(() => {
     const postUrl = `${siteOrigin}/${post.slug}`;
     const shareTitle = encodeURIComponent(post.title);
@@ -1148,6 +1148,9 @@ ${adIf('bottomOfPage', 'ad-slot--bottom')}
       var fb = (hero.getAttribute('data-fallbacks') || '').split('|').filter(Boolean);
       var i = 0;
       hero.addEventListener('error', function() {
+        // Retirar a fonte responsiva antes de trocar src ou o navegador a escolherá de novo.
+        var source = hero.parentElement.querySelector('source');
+        if (source) { source.remove(); return; }
         // Tenta o próximo candidato de imagem do conteúdo.
         while (i < fb.length) {
           var next = fb[i++];
@@ -1203,7 +1206,7 @@ ${adIf('bottomOfPage', 'ad-slot--bottom')}
     : '';
   const adsHead = adsHeadFor(ads);
 
-  return layout(
+  return layout(env,
     {
       title: `${post.title} — ${env.SITE_TITLE}`,
       description: post.description || env.SITE_DESCRIPTION,
@@ -1214,6 +1217,7 @@ ${adIf('bottomOfPage', 'ad-slot--bottom')}
       updatedDate: post.updated_date,
       author: post.author,
       image: heroAbs,
+      mobileHero,
       tags,
       category: post.category ?? undefined,
       headInject: adsHead,
@@ -1250,9 +1254,9 @@ function renderRelatedSection(posts: (Post | PostCard)[]): string {
   if (posts.length === 0) return '';
   const slides = posts.map((p, i) => {
     const cat = 'category' in p && p.category && p.category !== 'Sem categoria' ? p.category : '';
-    const bg = p.hero_image ? escapeHtml(p.hero_image) : '';
+    const bg = p.hero_image ? escapeHtml(photoUrl(p.hero_image, 'medium')) : '';
     return `<a class="rcmd__slide${i === 0 ? ' is-active' : ''}" href="/${escapeHtml(p.slug)}" data-idx="${i}" aria-hidden="${i !== 0 ? 'true' : 'false'}" tabindex="${i !== 0 ? -1 : 0}"${bg ? ` style="--bg:url(${bg})"` : ''}>
-      ${bg ? `<img class="rcmd__bg" src="${bg}" alt="" loading="${i < 2 ? 'eager' : 'lazy'}" decoding="async">` : '<span class="rcmd__bg rcmd__bg--ph"></span>'}
+      ${bg ? `<img class="rcmd__bg" src="${bg}" alt="" loading="lazy" fetchpriority="low" decoding="async">` : '<span class="rcmd__bg rcmd__bg--ph"></span>'}
       <span class="rcmd__overlay"></span>
       ${cat ? `<span class="rcmd__cat">${escapeHtml(cat)}</span>` : ''}
       <span class="rcmd__info">
@@ -1311,7 +1315,18 @@ function renderRelatedSection(posts: (Post | PostCard)[]): string {
   }
   function next() { go(cur + 1); }
   function prev() { go(cur - 1); }
-  function startAuto() { stopAuto(); if (!prefersReduced) timer = setInterval(next, INTERVAL); }
+  // O carrossel está depois da matéria. Não repintar slides durante a leitura.
+  var inView = !window.IntersectionObserver;
+  function startAuto() {
+    stopAuto();
+    if (inView && !document.hidden && !prefersReduced) timer = setInterval(next, INTERVAL);
+  }
+  if (window.IntersectionObserver) {
+    new IntersectionObserver(function(entries) {
+      inView = entries[entries.length - 1].isIntersecting;
+      startAuto();
+    }).observe(el);
+  }
   function stopAuto() { if (timer) { clearInterval(timer); timer = null; } }
 
   el.querySelector('[data-rcmd-next]').addEventListener('click', function() { stopAuto(); next(); startAuto(); });
@@ -1348,7 +1363,7 @@ export function renderPrivacy(env: Env, request: Request, cookieBanner = true): 
   const siteUrl = siteCanonical(env, url);
   const today = new Date().toLocaleDateString('pt-BR', { year: 'numeric', month: 'long', day: 'numeric' });
 
-  return layout(
+  return layout(env,
     {
       title: `Política de Privacidade — ${env.SITE_TITLE}`,
       description: `Política de privacidade, uso de cookies, Google AdSense e LGPD do ${env.SITE_TITLE}.`,
@@ -1442,7 +1457,7 @@ export function renderDocs(env: Env, request: Request, cookieBanner = true): str
   const siteUrl = siteCanonical(env, url);
   const base = `${url.protocol}//${url.host}`;
 
-  return layout(
+  return layout(env,
     {
       title: `Documentação da API — ${env.SITE_TITLE}`,
       description: 'Documentação técnica da API para publicação externa de posts.',
@@ -1650,7 +1665,7 @@ print(r.json())</code></pre>
 // ====== 404 ======
 export function render404(env: Env, request: Request, cookieBanner = true): string {
   const url = new URL(request.url);
-  return layout(
+  return layout(env,
     {
       title: `404 — ${env.SITE_TITLE}`,
       description: 'Página não encontrada',
@@ -1666,7 +1681,7 @@ export function render404(env: Env, request: Request, cookieBanner = true): stri
 // ====== Admin: login ======
 export function renderLogin(env: Env, request: Request, error?: string): string {
   const url = new URL(request.url);
-  return layout(
+  return layout(env,
     {
       title: `Admin — ${env.SITE_TITLE}`,
       description: 'Acesso restrito',
@@ -1998,7 +2013,7 @@ function adminShell(env: Env, opts: AdminShellOptions, body: string): string {
   <nav class="adm-bottom-nav">${bottomNav}</nav>
 </div>`;
 
-  return layout(
+  return layout(env,
     {
       title: `${title} — ${env.SITE_TITLE}`,
       description: 'Painel admin',

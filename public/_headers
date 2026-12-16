@@ -1,6 +1,6 @@
 # Cloudflare Workers Static Assets headers
 
-# styles.css é sempre versionado via ?v=cssVersion() (cache-busting por deploy),
+# styles.css é sempre versionado via ?v=versao-do-worker (cache-busting por deploy),
 # então pode ser cacheado como immutable — a URL muda sozinha quando o CSS muda.
 /styles.css
   Cache-Control: public, max-age=31536000, immutable
@@ -10,3 +10,6 @@
 
 /favicon.ico
   Cache-Control: public, max-age=86400, s-maxage=604800
+
+/logo-e0053b4a.webp
+  Cache-Control: public, max-age=31536000, immutable

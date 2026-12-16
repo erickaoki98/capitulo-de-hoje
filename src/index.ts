@@ -1,3 +1,4 @@
+import { photoWidth } from './imageSizes.ts';
 import { cachedImageResponse } from './imageCache.ts';
 import { selectSectionCandidates } from './sectionRecommendations.ts';
 import { withD1Telemetry } from './d1Telemetry.ts';
@@ -135,12 +136,12 @@ export default {
       }
 
       // ===== Static assets (CSS, favicon, etc) =====
-      if (pathname.startsWith('/styles.css') || pathname.startsWith('/favicon')) {
+      if (pathname === '/logo-e0053b4a.webp' || pathname.startsWith('/styles.css') || pathname.startsWith('/favicon')) {
         const res = await env.ASSETS.fetch(request);
         const headers = new Headers(res.headers);
-        // URLs versionadas (?v=cssVersion()) podem ser immutable: o ?v muda a cada
+        // URLs versionadas (hash ou versão do Worker) podem ser immutable: o ?v muda a cada
         // deploy, então nunca servem CSS velho. Sem ?v (acesso direto/raro): cache curto.
-        const hasVersion = url.searchParams.has('v');
+        const hasVersion = pathname === '/logo-e0053b4a.webp' || url.searchParams.has('v');
         headers.set(
           'Cache-Control',
           hasVersion
@@ -165,7 +166,8 @@ export default {
           // derivados: a v2 gerava WebP lossless (~1MB em fotos); a v3 também tenta
           // JPEG q80 para PNGs opacos, escolhendo o menor (heroes ~1MB → ~150KB).
           // Bump de versão = não-destrutivo; os _opt2 antigos viram órfãos inofensivos.
-          const optKey = `_opt3/${key}.webp`;
+          const width = photoWidth(key, url.searchParams.get('size'));
+          const optKey = width ? `_opt3/w${width}/${key}.webp` : `_opt3/${key}.webp`;
 
           if (request.method === 'HEAD') {
             const meta = await env.IMAGES.head(key);
@@ -205,7 +207,7 @@ export default {
           if (acceptsWebp && !noOpt && shouldOptimize(key, obj.size, acceptsWebp)) {
             const buf = await obj.arrayBuffer();
             let opt: ReturnType<typeof optimizeImage> = null;
-            try { opt = optimizeImage(buf, isPng); } catch { opt = null; }
+            try { opt = optimizeImage(buf, isPng, width); } catch { opt = null; }
             if (opt) {
               ctx.waitUntil(
                 env.IMAGES.put(optKey, opt.bytes, {
@@ -249,12 +251,9 @@ export default {
           ctx.waitUntil(recordPageview(env.DB, '/').catch(() => {}));
           return cached;
         }
-        const [posts, ads, typo, gaId, cookieBanner] = await Promise.all([
-          listPosts(env.DB, { includeDrafts: false, limit: 60 }),
-          loadAdSettings(env),
-          loadTypography(env),
-          loadGaId(env), // PROTEÇÃO ANALYTICS: gaId precisa chegar no render (ver loadGaId)
-          loadCookieBanner(env),
+        const [posts, { ads, typo, gaId, cookieBanner }] = await Promise.all([
+          listPosts(env.DB, { includeDrafts: false, limit: 60, cardsOnly: true }),
+          loadPublicSettings(env),
         ]);
         ctx.waitUntil(recordPageview(env.DB, '/').catch(() => {}));
         const resp = new Response(renderHome(env, request, posts, ads, typo, gaId, cookieBanner), { headers: PUBLIC_CACHE_HEADERS });
@@ -1386,33 +1385,28 @@ ${urls.join('\n')}
           }
           const post = await getPublicPostBySlug(env.DB, slug);
           if (post && !post.draft) {
-            const [sharedRankings, ads, typo, gaId, cookieBanner] = await Promise.all([
+            const [sharedRankings, { ads, typo, gaId, cookieBanner }] = await Promise.all([
               readRankingSnapshot(env.IMAGES, caches.default, env.CANONICAL_URL || url.origin),
-              loadAdSettings(env),
-              loadTypography(env),
-              loadGaId(env), // PROTEÇÃO ANALYTICS: gaId precisa chegar no render (ver loadGaId)
-              loadCookieBanner(env),
+              loadPublicSettings(env),
             ]);
             const { topViews, top24h } = rankingsForArticle(sharedRankings, pathname);
             const slugs = topViews.map((v) => v.path.replace(/^\//, ''));
-            let relatedPosts = slugs.length > 0
-              ? await getPublicPostsBySlugList(env.DB, slugs)
-              : [];
+            const trendSlugs = top24h.map((v) => v.path.replace(/^\//, ''));
+            // Dois recortes independentes do mesmo snapshot, com a visibilidade revalidada.
+            let [relatedPosts, trendingPosts] = await Promise.all([
+              getPublicPostsBySlugList(env.DB, slugs),
+              getPublicPostsBySlugList(env.DB, trendSlugs, { includeContent: true }),
+            ]);
             const slugOrder = new Map(slugs.map((s, i) => [s, i]));
-            relatedPosts = relatedPosts.sort((a, b) =>
+            relatedPosts.sort((a, b) =>
               (slugOrder.get(a.slug) ?? 999) - (slugOrder.get(b.slug) ?? 999),
             );
-            // Related section cards: shared 24h ranking, independent of novela.
-            const trendSlugs = top24h.map((v) => v.path.replace(/^\//, ''));
-            let trendingPosts = trendSlugs.length > 0
-              ? await getPublicPostsBySlugList(env.DB, trendSlugs, { includeContent: true })
-              : [];
             const trendOrder = new Map(trendSlugs.map((s, i) => [s, i]));
             trendingPosts = trendingPosts
               .sort((a, b) => (trendOrder.get(a.slug) ?? 999) - (trendOrder.get(b.slug) ?? 999))
               .slice(0, 12);
             if (relatedPosts.length < 6) {
-              const recent = await listPosts(env.DB, { includeDrafts: false, limit: 20 });
+              const recent = await listPosts(env.DB, { includeDrafts: false, limit: 20, cardsOnly: true });
               for (const r of recent) {
                 if (r.slug !== slug && !relatedPosts.find((x) => x.slug === r.slug)) {
                   relatedPosts.push(r);
@@ -1579,12 +1573,28 @@ function canonicalUrl(env: Env, url: URL): string {
   return `${url.protocol}//${url.host}`;
 }
 
-/** Carrega configurações de AdSense do D1, ou retorna undefined se não configurado. */
-async function loadAdSettings(env: Env): Promise<SiteAdSettings | undefined> {
-  // 1 consulta só (era 1 por chave) — isto roda em todo cache miss de página pública.
-  const s = await getSettingsByKeys(env.DB, [
-    'adsense.publisher_id', 'adsense.auto_ads', 'adsense.placements', 'native.config',
+const AD_KEYS = ['adsense.publisher_id', 'adsense.auto_ads', 'adsense.placements', 'native.config'];
+
+// Uma leitura indexada por cache miss, sem criar outro cache de configurações.
+// A invalidação de anúncios, Analytics, tipografia e cookies continua conjunta.
+async function loadPublicSettings(env: Env) {
+  const settings = await getSettingsByKeys(env.DB, [
+    ...AD_KEYS, 'typography.title_scale', 'typography.body_scale',
+    'google_analytics_id', 'cookie_banner.enabled',
   ]);
+  return {
+    ads: parseAdSettings(settings),
+    typo: parseTypography(settings['typography.title_scale'], settings['typography.body_scale']),
+    gaId: loadGaId(settings),
+    cookieBanner: settings['cookie_banner.enabled'] !== '0',
+  };
+}
+
+async function loadAdSettings(env: Env): Promise<SiteAdSettings | undefined> {
+  return parseAdSettings(await getSettingsByKeys(env.DB, AD_KEYS));
+}
+
+function parseAdSettings(s: Record<string, string>): SiteAdSettings | undefined {
   const pubId = s['adsense.publisher_id'];
   if (!pubId || pubId.length < 8) return undefined;
   return {
@@ -1667,23 +1677,11 @@ async function copyBannerToR2(bucket: R2Bucket, src: string): Promise<string | n
 }
 
 /**
- * ⚠️ PROTEÇÃO ANALYTICS — NÃO REMOVER ESTA FUNÇÃO NEM PARAR DE PASSAR O gaId.
- *
- * Carrega o Measurement ID do Google Analytics (settings key: 'google_analytics_id',
- * salvo pelo admin em /admin/configuracoes → aba Tracking). Retorna '' quando não configurado.
- *
- * INVARIANTE (já quebrou uma vez → GA parou de receber dados silenciosamente):
- *   Toda página pública que renderiza HTML para visitantes (home, post e QUALQUER
- *   rota pública nova) DEVE chamar loadGaId(env) e repassar o resultado para a
- *   função de render (renderHome/renderPost/...). O script do GA só é injetado em
- *   layout() (src/render.ts) quando `gaId` chega preenchido. Se esquecer de passar
- *   o gaId, NÃO há erro — o GA simplesmente some do HTML e o tráfego deixa de ser
- *   medido. Ao criar uma página pública nova: inclua loadGaId(env) no Promise.all
- *   e passe o valor ao render. Teste rápido:
- *     curl -s https://capitulodehoje.com.br/ | grep googletagmanager   (deve achar)
+ * PROTEÇÃO ANALYTICS: home e artigo devem usar loadPublicSettings e passar
+ * gaId ao render. Não ler o ID cru no HTML nem omitir a validação de loadGaId.
  */
-async function loadGaId(env: Env): Promise<string> {
-  const raw = (await getSetting(env.DB, 'google_analytics_id'))?.trim() ?? '';
+function loadGaId(settings: Record<string, string>): string {
+  const raw = settings['google_analytics_id']?.trim() ?? '';
   if (!raw) return '';
   // Aceita só o formato GA4 (G-XXXXXXXXXX). ID malformado não é injetado (não quebra
   // a página) e fica registrado no log pra facilitar o diagnóstico.
@@ -1706,6 +1704,10 @@ async function loadTypography(env: Env): Promise<SiteTypography> {
     getSetting(env.DB, 'typography.title_scale'),
     getSetting(env.DB, 'typography.body_scale'),
   ]);
+  return parseTypography(t, b);
+}
+
+function parseTypography(t?: string | null, b?: string | null): SiteTypography {
   const titleScale = (['sm','md','lg','xl'] as const).includes(t as any)
     ? t as 'sm' | 'md' | 'lg' | 'xl' : 'md';
   const bodyScale = (['sm','md','lg'] as const).includes(b as any)

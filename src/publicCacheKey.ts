@@ -1,4 +1,4 @@
-const TRACKING_QUERY_PARAM = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid)$/i;
+const TRACKING_QUERY_PARAM = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|gbraid|wbraid|gad_source|gad_campaignid|ttclid|igshid|mc_cid|mc_eid)$/i;
 
 export function publicCacheKeyUrl(requestUrl: string, version: string): string {
   const url = new URL(requestUrl);

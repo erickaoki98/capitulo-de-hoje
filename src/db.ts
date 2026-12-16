@@ -10,18 +10,22 @@ import { normalizeCategoryKey, publicPostVisibilitySql } from './archive.ts';
 const POST_METADATA = 'id, slug, title, description, category, tags, author, hero_image, draft, pub_date, updated_date, source_url';
 const PUBLIC_POST_VISIBILITY_SQL = publicPostVisibilitySql('p');
 
+type ListOptions = { includeDrafts?: boolean; limit?: number };
+type CardOptions = { includeDrafts: false; limit: 20 | 60; cardsOnly: true };
+export function listPosts(db: D1Database, opts: CardOptions): Promise<Omit<Post, 'content'>[]>;
+export function listPosts(db: D1Database, opts?: ListOptions): Promise<Post[]>;
 export async function listPosts(
-  db: D1Database,
-  opts: { includeDrafts?: boolean; limit?: number } = {},
-): Promise<Post[]> {
+  db: D1Database, opts: ListOptions | CardOptions = {},
+): Promise<Omit<Post, 'content'>[]> {
   const { includeDrafts = false, limit = 100 } = opts;
+  // A capa e o rodapé não precisam transferir o texto inteiro de dezenas de artigos.
+  const cards = 'cardsOnly' in opts && opts.cardsOnly;
   const sql = includeDrafts
     ? 'SELECT * FROM posts ORDER BY pub_date DESC LIMIT ?'
-    : `SELECT p.* FROM posts AS p
+    : `SELECT ${cards ? POST_METADATA : 'p.*'} FROM posts AS p${cards ? ' INDEXED BY idx_posts_pub_date' : ''}
        WHERE ${PUBLIC_POST_VISIBILITY_SQL}
        ORDER BY p.pub_date DESC LIMIT ?`;
-  const stmt = db.prepare(sql).bind(limit);
-  const { results } = await stmt.all<Post>();
+  const { results } = await db.prepare(sql).bind(limit).all<Omit<Post, 'content'>>();
   return results ?? [];
 }
 

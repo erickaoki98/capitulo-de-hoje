@@ -1,4 +1,5 @@
 export interface Env {
+  CF_VERSION_METADATA?: WorkerVersionMetadata;
   DB: D1Database;
   ASSETS: Fetcher;
   IMAGES: R2Bucket;
