@@ -231,6 +231,13 @@ body:has(.posts-grid) .container,
   background: var(--bg-soft);
   transition: transform 0.35s ease;
 }
+/* Na grade 16:9, preserve o topo das fotos quadradas também durante o zoom. */
+@media (min-width: 621px) {
+  .post-card__image img {
+    object-position: center top;
+    transform-origin: center top;
+  }
+}
 .post-card:hover .post-card__image img { transform: scale(1.04); }
 .post-card__image-shade {
   position: absolute; inset: 0;

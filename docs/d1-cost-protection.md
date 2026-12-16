@@ -1,6 +1,18 @@
 # Proteção contra repetição do custo de rankings no D1
 
-Implementada em 12/09/2026 na branch `codex/protecao-custo-d1`, em worktree isolado baseado em `origin/main` (`0a6321b010466338bd7443d6287566b9535099ab`). A pasta principal permanece com as mudanças anteriores do usuário e ganhou uma trava local que recusa publicação do checkout antigo.
+Em 12/09/2026, os rankings públicos responderam por **99,74% das linhas lidas no ciclo** e geraram **US$ 194,91 de excedente**. Recalcular o ranking a cada visita multiplicava a leitura do histórico pelo tráfego. A métrica a acompanhar é **Rows Read** (linhas lidas), inclusive quando a consulta devolve poucos resultados.
+
+## Verificação de produção em 15/12/2026
+
+- O Worker `capitulo-de-hoje` servia 100% do tráfego na versão `69e995c1-454f-4137-919a-08266b3cb7df`. O [registro de publicação](https://github.com/erickaoki98/capitulo-de-hoje/actions/runs/42403708170) confirma a mesma versão para `f660ace` após `check:deploy`.
+- Às 23h41 de Brasília, o R2 indicava `ready`, atualização às 23h28 e nova tentativa permitida às 23h58. Os rankings de 24 e 48 horas tinham 100 entradas cada. Os 19 testes de `npm run test:d1-protection` passaram nessa base.
+- O D1 informou 9.906.616 linhas lidas nas últimas 24 horas. O Insights apontou o sitemap paginado como maior consulta por leituras (cerca de 3,47 milhões). A consulta indexada de acessos do ranking apareceu com cerca de 346 mil. Os valores por consulta são [estimativas por amostragem](https://developers.cloudflare.com/d1/observability/metrics-analytics/), inadequadas para conferir a fatura ou contar execuções exatas.
+
+## Como detectar uma regressão
+
+1. Conferir `npx wrangler d1 info capitulo-de-hoje` e `npx wrangler d1 insights capitulo-de-hoje --time-period 1d --sort-by reads --limit 20`. Se houver um pico, comparar com a janela de 7 dias e separar as leituras do sitemap, da API autenticada e do ranking público.
+2. Conferir no R2 o horário e a reserva descritos em **Verificação operacional**. Se o ranking parar, verificar os logs `[d1-ranking-guard]` e `[d1-pressure]`, os limites e os dois índices de cobertura descritos em [proteções de sobrecarga](d1-overload-protection.md). Preservar a reserva e o fallback de artigos recentes.
+3. Antes de publicar, validar a base atualizada, rodar `npm run check:deploy` e `npx wrangler deploy --dry-run`. Se uma visita pública passar a ler o histórico de acessos, bloquear a publicação e corrigir a regressão. Manter a trava local do checkout antigo.
 
 ## Comportamento
 
@@ -21,7 +33,7 @@ Os testes exercitam o `fetch` real do Worker com cache e R2 indisponíveis e det
 
 O guard é uma proteção dos caminhos de publicação deste repositório. Não impede um proprietário da conta de publicar deliberadamente outra versão/configuração pela API ou painel. Não contornar com `--no-build`, remoção do hook ou deploy de outro checkout.
 
-## Validação realizada
+## Validação original de setembro de 2026
 
 - 36 testes aprovados.
 - Verificação TypeScript dos módulos novos aprovada (`tsconfig.cost-guard.json`). A verificação global do projeto possui erros anteriores em tipos/imports de `render.ts`; eles não foram ocultados com stubs nem alterados nesta tarefa.
@@ -30,7 +42,7 @@ O guard é uma proteção dos caminhos de publicação deste repositório. Não 
 - Consulta limitada, somente leitura, ao D1 de produção: 39.755 registros nas últimas 48 horas e 13.088 artigos, abaixo dos limites de 100 mil e 20 mil.
 - Índice `idx_ph_bucket_path_count` já confirmado em produção. A migration 0007 registra esse índice e o de visitantes para novos ambientes; não é necessário alterar o D1 atual para ativar o Worker.
 
-## Publicação proposta — requer confirmação contextual
+## Histórico da proposta original de setembro de 2026
 
 Alvo: Worker `capitulo-de-hoje`, domínio `capitulodehoje.com.br`, usando os bindings existentes `DB` e `IMAGES` (`capitulo-de-hoje-images`). O novo estado interno usa `_internal/d1-ranking-guard-v1.json` no R2.
 
@@ -50,7 +62,7 @@ Branch: `codex/protecao-custo-d1`. Escopo exclusivo de commit/publicação (13 a
 - `migrations/0007_d1_cost_guard.sql`
 - `docs/d1-cost-protection.md`
 
-Após confirmação: atualizar/verificar a base remota, repetir checagem se houver mudanças, commitar e enviar somente esta branch e publicar o Worker deste worktree. Sem merge automático de outras tarefas e sem executar migrations no D1 atual. Verificar o primeiro snapshot após o cron e a resposta de um artigo; o início pode usar artigos recentes até o primeiro snapshot.
+Essa lista registra o escopo original. Para publicações futuras, partir da versão protegida atual de `origin/main` e confirmar branch, arquivos e Worker com o responsável. A branch de setembro está desatualizada.
 
 ## Verificação operacional
 
